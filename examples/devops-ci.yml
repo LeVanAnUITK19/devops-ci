@@ -1,0 +1,19 @@
+# Copy to .github/devops-ci.yml in the application. Paths are relative to each service.
+services:
+  - name: api
+    language: nodejs
+    version: "22"
+    directory: .
+    testScript: test
+    # lint: true
+    # coverage: coverage/lcov.info
+    # dockerfile: Dockerfile
+    # sonar:
+    #   organization: my-organization
+    #   projectKey: my-project
+ai:
+  enabled: false
+  provider: gemini
+  # model: replace-with-model-id
+prComment: false
+telegram: false

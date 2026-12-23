@@ -1,0 +1,6 @@
+{
+  "blockingSeverities": ["CRITICAL", "HIGH", "UNKNOWN"],
+  "maxSecrets": 0,
+  "minLineCoverage": 80,
+  "maxFindingsPerCheck": 40
+}

@@ -1,0 +1,16 @@
+name: Upload sanitized checks
+description: Keep only normalized scanner results for the policy evaluation job
+inputs:
+  name:
+    description: Unique report identifier
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: check-${{ inputs.name }}
+        path: checks/*.json
+        if-no-files-found: error
+        retention-days: 5
+        overwrite: true

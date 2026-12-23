@@ -1,0 +1,67 @@
+name: Run project tests
+description: Set up runtime, cache dependencies and execute the service test contract
+inputs:
+  language:
+    description: nodejs, java or python
+    required: true
+  version:
+    description: Runtime version
+    required: true
+  lock:
+    description: Dependency file relative to app
+    required: true
+  dir:
+    description: Service path relative to app
+    required: true
+  lint:
+    description: Run npm lint before tests
+    default: 'false'
+  test:
+    description: Package script
+    default: test
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      if: inputs.language == 'nodejs'
+      with:
+        node-version: ${{ inputs.version }}
+        cache: npm
+        cache-dependency-path: app/${{ inputs.lock }}
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      if: inputs.language == 'python'
+      with:
+        python-version: ${{ inputs.version }}
+        cache: pip
+        cache-dependency-path: app/${{ inputs.lock }}
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      if: inputs.language == 'java'
+      with:
+        distribution: temurin
+        java-version: ${{ inputs.version }}
+        cache: maven
+        cache-dependency-path: app/${{ inputs.lock }}
+    - name: Install, lint and test
+      id: test
+      shell: bash
+      env:
+        DIR: app/${{ inputs.dir }}
+        LANGUAGE_ID: ${{ inputs.language }}
+        LINT: ${{ inputs.lint }}
+        TEST_SCRIPT: ${{ inputs.test }}
+      run: |
+        cd "$DIR"
+        exec > >(tee "$RUNNER_TEMP/test.log") 2>&1
+        case "$LANGUAGE_ID" in
+          nodejs)
+            npm ci
+            if [[ "$LINT" == true ]]; then npm run lint; fi
+            npm run "$TEST_SCRIPT"
+            ;;
+          python)
+            python -m pip install -r requirements.txt
+            python -m pytest
+            ;;
+          java) mvn -B -ntp verify ;;
+          *) exit 1 ;;
+        esac

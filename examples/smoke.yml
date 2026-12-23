@@ -1,0 +1,6 @@
+services:
+  - name: sample
+    language: nodejs
+    directory: examples/nodejs
+    version: "22"
+    dockerfile: Dockerfile

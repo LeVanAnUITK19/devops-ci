@@ -1,0 +1,476 @@
+name: Reusable DevSecOps CI
+
+on:
+  workflow_call:
+    inputs:
+      config-path:
+        type: string
+        default: .github/devops-ci.yml
+      require-sonar:
+        description: Require at least one SonarCloud project
+        type: boolean
+        default: false
+      publish:
+        description: Publish scanned images on pushes to the default branch
+        type: boolean
+        default: false
+    secrets:
+      CI_READ_TOKEN:
+        required: false
+      SONAR_TOKEN:
+        required: false
+      AI_API_KEY:
+        required: false
+      TELEGRAM_BOT_TOKEN:
+        required: false
+      TELEGRAM_CHAT_ID:
+        required: false
+    outputs:
+      images:
+        description: JSON map from service name to immutable GHCR image reference
+        value: ${{ jobs.digests.outputs.images }}
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      services: ${{ steps.plan.outputs.services }}
+      images: ${{ steps.plan.outputs.images }}
+      sonar: ${{ steps.plan.outputs.sonar }}
+    steps:
+      - name: Reject privileged PR events
+        if: github.event_name != 'push' && github.event_name != 'pull_request' && github.event_name != 'workflow_dispatch'
+        run: exit 1
+      - name: Load pipeline at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          token: ${{ secrets.CI_READ_TOKEN || github.token }}
+          ref: ${{ job.workflow_sha }}
+          path: ci
+          persist-credentials: false
+      - name: Checkout application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: ci
+      - id: plan
+        env:
+          CONFIG_PATH: ${{ inputs.config-path }}
+          REQUIRE_SONAR: ${{ inputs.require-sonar }}
+        run: node ci/src/plan.js
+
+  tests:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.services) }}
+    env:
+      SERVICE: ${{ matrix.service.name }}
+      DIR: app/${{ matrix.service.dir }}
+      COVERAGE: ${{ matrix.service.coverage }}
+    steps:
+      - name: Load pipeline at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          token: ${{ secrets.CI_READ_TOKEN || github.token }}
+          ref: ${{ job.workflow_sha }}
+          path: ci
+          persist-credentials: false
+      - name: Checkout application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - name: Run service tests
+        id: test
+        uses: ./ci/actions/test-service
+        with:
+          language: ${{ matrix.service.language }}
+          version: ${{ matrix.service.version }}
+          lock: ${{ matrix.service.lock }}
+          dir: ${{ matrix.service.dir }}
+          lint: ${{ matrix.service.lint }}
+          test: ${{ matrix.service.test }}
+      - name: Normalize test outcome
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.test.outcome }}
+        run: |
+          file=""
+          if [[ -n "$COVERAGE" ]]; then file="$DIR/$COVERAGE"; fi
+          node ci/src/checks.js test "$SERVICE" "$file" "$OUTCOME" "$RUNNER_TEMP/test.log"
+      - name: Pass LCOV to Sonar
+        if: ${{ success() && matrix.service.coverage && matrix.service.sonar }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.service.name }}
+          path: app/${{ matrix.service.dir }}/${{ matrix.service.coverage }}
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      - name: Pass compiled Java classes to Sonar
+        if: ${{ success() && matrix.service.language == 'java' && matrix.service.sonar }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: classes-${{ matrix.service.name }}
+          path: app/${{ matrix.service.dir }}/target/classes/
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      - name: Upload check
+        if: ${{ !cancelled() }}
+        uses: ./ci/actions/upload-check
+        with:
+          name: test-${{ matrix.service.name }}
+
+  security:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Load pipeline at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          token: ${{ secrets.CI_READ_TOKEN || github.token }}
+          ref: ${{ job.workflow_sha }}
+          path: ci
+          persist-credentials: false
+      - name: Checkout application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+          fetch-depth: 0
+      - run: bash ci/scripts/tools.sh trivy gitleaks
+      - name: Scan dependencies and infrastructure
+        id: fs
+        run: |
+          trivy fs --scanners vuln,misconfig --timeout 12m --no-progress --format json --output "$RUNNER_TEMP/fs.json" app
+      - name: Scan git history without publishing secrets
+        id: leaks
+        if: ${{ !cancelled() }}
+        run: |
+          gitleaks git app --config ci/config/gitleaks.toml --redact=100 --exit-code 0 --report-format json --report-path "$RUNNER_TEMP/leaks.json"
+      - name: Normalize repository scans
+        if: ${{ !cancelled() }}
+        env:
+          FS: ${{ steps.fs.outcome }}
+          LEAKS: ${{ steps.leaks.outcome }}
+        run: |
+          node ci/src/checks.js fs repo "$RUNNER_TEMP/fs.json" "$FS"
+          node ci/src/checks.js secrets repo "$RUNNER_TEMP/leaks.json" "$LEAKS"
+      - name: Upload check
+        if: ${{ !cancelled() }}
+        uses: ./ci/actions/upload-check
+        with:
+          name: security
+
+  image:
+    needs: plan
+    if: needs.plan.outputs.images != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.images) }}
+    env:
+      SERVICE: ${{ matrix.service.name }}
+    steps:
+      - name: Load pipeline at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          token: ${{ secrets.CI_READ_TOKEN || github.token }}
+          ref: ${{ job.workflow_sha }}
+          path: ci
+          persist-credentials: false
+      - name: Checkout application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - run: bash ci/scripts/tools.sh trivy
+      - name: Build once and scan the saved image
+        id: scan
+        shell: bash
+        env:
+          CONTEXT: app/${{ matrix.service.dir }}
+          FILE: app/${{ matrix.service.dockerfile }}
+        run: |
+          docker build -f "$FILE" -t "local/$SERVICE:$GITHUB_SHA" "$CONTEXT" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          docker save -o image.tar "local/$SERVICE:$GITHUB_SHA"
+          sha256sum image.tar > image.sha256
+          trivy image --input image.tar --scanners vuln --timeout 12m --no-progress --format json --output "$RUNNER_TEMP/image.json"
+      - name: Normalize image scan
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.scan.outcome }}
+        run: node ci/src/checks.js image "$SERVICE" "$RUNNER_TEMP/image.json" "$OUTCOME" "$RUNNER_TEMP/build.log"
+      - name: Upload check
+        if: ${{ !cancelled() }}
+        uses: ./ci/actions/upload-check
+        with:
+          name: image-${{ matrix.service.name }}
+      - name: Save scanned image for publication
+        if: inputs.publish && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: container-${{ matrix.service.name }}
+          path: |
+            image.tar
+            image.sha256
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+          overwrite: true
+
+  sonar:
+    needs: [plan, tests]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.sonar != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.sonar) }}
+    env:
+      SERVICE: ${{ matrix.service.name }}
+    steps:
+      - name: Load pipeline at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          token: ${{ secrets.CI_READ_TOKEN || github.token }}
+          ref: ${{ job.workflow_sha }}
+          path: ci
+          persist-credentials: false
+      - name: Checkout application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Reject missing Sonar credentials
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [[ -z "$SONAR_TOKEN" ]]; then
+            echo "::error::SonarCloud required but SONAR_TOKEN unavailable (including fork PRs)."
+            exit 1
+          fi
+      - name: Download LCOV
+        if: matrix.service.coverage != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-${{ matrix.service.name }}
+          path: app/${{ matrix.service.dir }}/ci-coverage
+      - name: Download Java classes
+        if: matrix.service.language == 'java'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: classes-${{ matrix.service.name }}
+          path: app/${{ matrix.service.dir }}/target/classes
+      - name: Locate LCOV
+        if: matrix.service.coverage != ''
+        env:
+          COVERAGE: ${{ matrix.service.coverage }}
+        run: echo "LCOV_ARG=-Dsonar.javascript.lcov.reportPaths=ci-coverage/${COVERAGE##*/}" >> "$GITHUB_ENV"
+      - name: Analyze and wait for Quality Gate
+        id: scan
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
+        with:
+          projectBaseDir: app/${{ matrix.service.dir }}
+          args: >-
+            -Dsonar.host.url=https://sonarcloud.io
+            -Dsonar.organization=${{ matrix.service.sonar.organization }}
+            -Dsonar.projectKey=${{ matrix.service.sonar.projectKey }}
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
+            -Dsonar.scanner.metadataFilePath=${{ runner.temp }}/report-task.txt
+            ${{ env.LCOV_ARG }}
+            ${{ matrix.service.language == 'java' && '-Dsonar.java.binaries=target/classes' || '' }}
+      - name: Read gate for this analysis only
+        if: ${{ !cancelled() }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          OUTCOME: ${{ steps.scan.outcome }}
+        run: node ci/src/checks.js sonar "$SERVICE" "$RUNNER_TEMP/report-task.txt" "$OUTCOME"
+      - name: Upload check
+        if: ${{ !cancelled() }}
+        uses: ./ci/actions/upload-check
+        with:
+          name: sonar-${{ matrix.service.name }}
+
+  gate:
+    needs: [plan, tests, security, image, sonar]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require a valid plan
+        if: needs.plan.result != 'success'
+        run: exit 1
+      - name: Load pipeline at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          token: ${{ secrets.CI_READ_TOKEN || github.token }}
+          ref: ${{ job.workflow_sha }}
+          path: ci
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: check-*
+          path: reports
+          merge-multiple: true
+      - name: Evaluate required checks
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          JOBS: ${{ toJSON(needs) }}
+        run: node ci/src/gate.js
+      - name: Publish sanitized summary even when blocked
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-report
+          path: gate.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  advice:
+    needs: [plan, gate]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (fromJSON(needs.plan.outputs.plan).ai.enabled || fromJSON(needs.plan.outputs.plan).prComment ||
+      fromJSON(needs.plan.outputs.plan).telegram) }}
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Load pipeline at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          token: ${{ secrets.CI_READ_TOKEN || github.token }}
+          ref: ${{ job.workflow_sha }}
+          path: ci
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-report
+      - name: Explain failures and notify
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node ci/src/notify.js
+
+  publish:
+    needs: [plan, gate]
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success' && inputs.publish &&
+      github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      needs.plan.outputs.images != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.images) }}
+    env:
+      SERVICE: ${{ matrix.service.name }}
+    steps:
+      - name: Load pipeline at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          token: ${{ secrets.CI_READ_TOKEN || github.token }}
+          ref: ${{ job.workflow_sha }}
+          path: ci
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: container-${{ matrix.service.name }}
+      - name: Publish verified archive to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/scripts/publish.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.service.name }}
+          path: ${{ matrix.service.name }}.txt
+          if-no-files-found: error
+          overwrite: true
+
+  digests:
+    needs: [plan, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      images: ${{ steps.collect.outputs.images }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - id: collect
+        env:
+          IMAGES: ${{ needs.plan.outputs.images }}
+        run: |
+          node <<'JS'
+          const fs = require('node:fs')
+          const output = Object.create(null)
+          for (const {name} of JSON.parse(process.env.IMAGES)) {
+            const ref = fs.readFileSync('digests/'+name+'.txt','utf8').trim()
+            const expected = 'ghcr.io/'+process.env.GITHUB_REPOSITORY.toLowerCase()+'-'+name+'@sha256:'
+            if (!ref.startsWith(expected) || !/^[a-f0-9]{64}$/.test(ref.slice(expected.length))) throw Error('Invalid digest')
+            output[name] = ref
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,'images='+JSON.stringify(output)+'\n')
+          JS

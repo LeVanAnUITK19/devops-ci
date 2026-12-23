@@ -1,0 +1,27 @@
+services:
+  - name: api
+    language: nodejs
+    version: "22"
+    directory: services/api
+    testScript: test:ci
+    coverage: coverage/lcov.info
+    lint: true
+    dockerfile: Dockerfile
+    sonar:
+      organization: example-org
+      projectKey: example-api
+  - name: worker
+    language: python
+    version: "3.12"
+    directory: worker
+    dockerfile: Dockerfile
+  - name: orders
+    language: java
+    version: "21"
+    directory: orders
+prComment: true
+telegram: false
+ai:
+  enabled: false
+  provider: openai
+  # model: replace-with-model-id
