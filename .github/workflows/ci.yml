@@ -30,11 +30,11 @@ on:
         description: JSON map from service name to immutable GHCR image reference
         value: ${{ jobs.digests.outputs.images }}
 
-permissions:
-  contents: read
-
+# The caller caps token permissions. GitHub validates even skipped job declarations.
 jobs:
   plan:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -72,6 +72,8 @@ jobs:
         run: node ci/src/plan.js
 
   tests:
+    permissions:
+      contents: read
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -141,6 +143,8 @@ jobs:
           name: test-${{ matrix.service.name }}
 
   security:
+    permissions:
+      contents: read
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -184,6 +188,8 @@ jobs:
           name: security
 
   image:
+    permissions:
+      contents: read
     needs: plan
     if: needs.plan.outputs.images != '[]'
     runs-on: ubuntu-24.04
@@ -245,6 +251,8 @@ jobs:
           overwrite: true
 
   sonar:
+    permissions:
+      contents: read
     needs: [plan, tests]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.sonar != '[]' }}
     runs-on: ubuntu-24.04
@@ -326,6 +334,8 @@ jobs:
           name: sonar-${{ matrix.service.name }}
 
   gate:
+    permissions:
+      contents: read
     needs: [plan, tests, security, image, sonar]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -376,9 +386,7 @@ jobs:
     runs-on: ubuntu-24.04
     continue-on-error: true
     timeout-minutes: 4
-    permissions:
-      contents: read
-      pull-requests: write
+    # Inherit from caller. pull-requests: write is opt-in at the call site.
     steps:
       - name: Load pipeline at the called revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -413,9 +421,7 @@ jobs:
       needs.plan.outputs.images != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    permissions:
-      contents: read
-      packages: write
+    # Inherit from caller. packages: write is opt-in at the call site.
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -447,6 +453,8 @@ jobs:
           overwrite: true
 
   digests:
+    permissions:
+      contents: read
     needs: [plan, publish]
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-24.04

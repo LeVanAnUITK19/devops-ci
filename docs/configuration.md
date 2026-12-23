@@ -51,7 +51,7 @@ telegram: false
 
 ## Quyền và dữ liệu
 
-- Repo gọi cấp quyền đọc contents. Chỉ job publish yêu cầu packages write, chỉ job advice yêu cầu pull-requests write. Giới hạn quyền qua caller và cài đặt repository. Khi thư viện private, cho phép caller trong Actions access và truyền `CI_READ_TOKEN` chỉ có quyền đọc contents của devops-ci để checkout script. Checkout tắt lưu credentials. Không chuyển token thư viện cho test.
+- Repo gọi cấp quyền đọc contents. Hai job advice và publish kế thừa quyền của caller. Chỉ cấp pull-requests write khi cần ghi comment và packages write khi cần phát hành. Các job còn lại giới hạn ở contents read. Khi thư viện private, cho phép caller trong Actions access và truyền `CI_READ_TOKEN` chỉ có quyền đọc contents của devops-ci để checkout script. Checkout tắt lưu credentials. Không chuyển token thư viện cho test.
 - Xem người có quyền push vào repo ứng dụng là người tin cậy. Dùng branch protection, yêu cầu review file workflow, config và Dockerfile. Dùng CODEOWNERS cho thay đổi chính sách. Chính sách gate nằm trong repo CI. Bảo vệ cả tham chiếu SHA của workflow ở caller.
 - Tránh in dữ liệu nhạy cảm trong log test và Docker build. Đặt .dockerignore phù hợp, không COPY file .env. Archive Docker được lưu dưới dạng artifact một ngày cho push có bật publish trước khi gate quyết định phát hành. Hạn chế quyền tải artifact. Báo cáo tổng hợp lưu 7 ngày, báo cáo từng bước lưu 5 ngày.
 - Không đặt token của AWS hay quyền triển khai trong CI. Mặc định chỉ build và kiểm tra. GHCR nhận các image đạt yêu cầu sau khi gate chung qua. Nếu publish một trong nhiều service lỗi, các image đã push trước đó vẫn có thể tồn tại. Chỉ dùng output images sau khi toàn bộ bước publish và digests thành công.

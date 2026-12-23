@@ -73,3 +73,15 @@ test('no floating external action revisions, publication waits for gate', () => 
       }
   }
 })
+
+
+test('the read-only caller can validate even when optional write jobs are skipped', () => {
+  const caller = parse(read('examples/caller.yml'))
+  const workflow = parse(read('.github/workflows/ci.yml'))
+  assert.deepEqual(caller.permissions, { contents: 'read' })
+  assert.equal(workflow.permissions, undefined)
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    if (['advice', 'publish'].includes(id)) assert.equal(job.permissions, undefined)
+    else assert.deepEqual(job.permissions, caller.permissions, id)
+  }
+})
