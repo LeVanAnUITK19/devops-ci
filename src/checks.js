@@ -12,7 +12,7 @@ const list = (value) => {
   return value
 }
 const token = (x) => (typeof x === 'string' && /^[a-zA-Z0-9@._:+/-]{1,110}$/.test(x) ? x : '-')
-const severities = ['CRITICAL', 'HIGH', 'UNKNOWN', 'MEDIUM', 'LOW', 'INFO']
+export const severities = ['CRITICAL', 'HIGH', 'UNKNOWN', 'MEDIUM', 'LOW', 'INFO']
 
 export function trivy(raw) {
   required(raw.SchemaVersion === 2 && raw.ArtifactName)
@@ -30,14 +30,25 @@ export function trivy(raw) {
         id: token(v.VulnerabilityID),
         severity: v.Severity,
         package: token(v.PkgName),
+        ecosystem: token(r.Type),
+        target: token(r.Target),
+        kind: 'package',
         current: token(v.InstalledVersion),
-        fixed: token(v.FixedVersion),
+        fixed:
+          typeof v.FixedVersion === 'string' && /^[\w.:+~,\- ]{1,180}$/.test(v.FixedVersion)
+            ? v.FixedVersion
+            : '-',
       })
     }
     for (const m of list(r.Misconfigurations ?? [])) {
       if (m.Status === 'PASS') continue
       required(m.ID)
-      findings.push({ id: token(m.ID), severity: m.Severity, target: token(r.Target) })
+      findings.push({
+        id: token(m.ID),
+        kind: 'config',
+        severity: m.Severity,
+        target: token(r.Target),
+      })
     }
   }
   const counts = Object.fromEntries(severities.map((k) => [k, 0]))
@@ -51,7 +62,7 @@ export function trivy(raw) {
     empty: !!empty,
     pass: policy.blockingSeverities.every((k) => counts[k] === 0),
     counts,
-    findings: unique.slice(0, policy.maxFindingsPerCheck),
+    findings: unique,
   }
 }
 
@@ -99,7 +110,7 @@ export function sonar(raw) {
   }
 }
 
-export async function fetchSonar(task, auth, request = fetch) {
+export async function fetchSonar(task, auth, request = fetch, context = {}) {
   const id = /^ceTaskId=([\w-]+)\r?$/m.exec(task)?.[1]
   required(id && auth, 'Missing Sonar task or token')
   // Never take the destination URL from scanner output.
@@ -117,7 +128,42 @@ export async function fetchSonar(task, auth, request = fetch) {
     result?.status === 'SUCCESS' && /^[\w-]+$/.test(result.analysisId),
     'Sonar task incomplete',
   )
-  return sonar(await get('qualitygates/project_status?analysisId=' + result.analysisId))
+  const gate = sonar(await get('qualitygates/project_status?analysisId=' + result.analysisId))
+  // Measures reflect the latest branch/PR snapshot. Only the exact analysis determines pass/fail.
+  if (context.project) {
+    const keys = [
+      'bugs',
+      'vulnerabilities',
+      'code_smells',
+      'security_hotspots',
+      'coverage',
+      'duplicated_lines_density',
+      'sqale_rating',
+      'reliability_rating',
+      'security_rating',
+    ]
+    const query = new URLSearchParams({ component: context.project, metricKeys: keys.join(',') })
+    if (context.pr) query.set('pullRequest', context.pr)
+    else if (context.branch) query.set('branch', context.branch)
+    try {
+      const { component } = await get('measures/component?' + query)
+      gate.metrics = Object.fromEntries(
+        list(component.measures)
+          .filter(
+            (m) =>
+              keys.includes(m.metric) &&
+              m.value != null &&
+              m.value !== '' &&
+              Number.isFinite(Number(m.value)),
+          )
+          .map((m) => [m.metric, Number(m.value)]),
+      )
+    } catch {
+      gate.metrics = {}
+      console.log('::warning::Sonar measures unavailable. Exact analysis gate retained.')
+    }
+  }
+  return gate
 }
 
 export function failureType(text) {
@@ -138,7 +184,11 @@ async function run([kind, name, file, outcome, extra]) {
   let result
   try {
     if (kind === 'sonar') {
-      result = await fetchSonar(read(file), process.env.SONAR_TOKEN)
+      result = await fetchSonar(read(file), process.env.SONAR_TOKEN, fetch, {
+        project: process.env.SONAR_PROJECT,
+        pr: process.env.PR_NUMBER,
+        branch: process.env.GITHUB_REF_NAME,
+      })
       if (outcome !== 'success' && result.pass) result.reason = 'scanner-failed'
     } else if (outcome !== 'success') {
       let reason = 'tool-failed'

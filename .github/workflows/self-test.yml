@@ -22,6 +22,14 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: npm run demo
+      - run: npm run report:demo
+      - name: Upload synthetic dashboard for reviewers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: demo-dashboard
+          path: reports/security-report.html
+          if-no-files-found: error
+          overwrite: true
       - run: npm ci && npm test
         working-directory: examples/nodejs
       - run: bash scripts/tools.sh actionlint
@@ -30,6 +38,15 @@ jobs:
         run: |
           actionlint -ignore 'property "workflow_(repository|sha)" is not defined' .github/workflows/*.yml examples/caller.yml
           shellcheck scripts/*.sh
+  audit:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      config-path: examples/audit.yml
+      publish: false
   smoke:
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/ci.yml

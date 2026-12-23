@@ -39,6 +39,11 @@ for (const blocked of [true, false]) {
     assert.equal(report.pass, !blocked)
     assert.match(readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'), blocked ? /BLOCKED/ : /PASS/)
     cli('notify')
+    const output = (file) => readFileSync(join(cwd, 'security', file), 'utf8')
+    assert.equal(JSON.parse(output('security-report.json')).pass, !blocked)
+    assert.match(output('security-report.md'), blocked ? /BLOCKED/ : /PASS/)
+    assert.ok(output('security-report.html').includes('Báo cáo bảo mật'))
+    assert.deepEqual(JSON.parse(output('ai-analysis.json')).suggestions, [])
   })
 }
 
@@ -52,7 +57,10 @@ test('default .github path resolves from the app checkout', () => {
   const env = { ...process.env }
   delete env.CONFIG_PATH
   delete env.GITHUB_OUTPUT
-  const result = spawnSync(process.execPath, [resolve('src/plan.js'), cwd], { env, encoding: 'utf8' })
+  const result = spawnSync(process.execPath, [resolve('src/plan.js'), cwd], {
+    env,
+    encoding: 'utf8',
+  })
   assert.equal(result.status, 0, result.stderr)
   assert.equal(JSON.parse(result.stdout).services[0].name, 'api')
 })

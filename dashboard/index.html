@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Security Report · devops-ci</title>
+    <style>
+      /*STYLE*/
+    </style>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <b class="logo"
+          ><svg
+            width="26"
+            height="28"
+            viewBox="0 0 26 28"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+          >
+            <path d="M13 2 24 6V13Q24 20 13 26Q2 20 2 13V6Z" />
+            <path d="m8 13 3.5 3.5L18 10" />
+          </svg>
+          devops-ci</b
+        ><span id="environment">Security Report</span
+        ><button onclick="print()">In / Lưu PDF</button>
+      </nav>
+      <div class="hero">
+        <div>
+          <div id="repo"></div>
+          <h1>Báo cáo bảo mật</h1>
+          <div id="commit"></div>
+        </div>
+        <div id="gate"></div>
+      </div>
+    </header>
+    <main>
+      <noscript
+        >Bật JavaScript để xem biểu đồ hoặc mở security-report.md để đọc báo cáo văn bản.</noscript
+      >
+      <div id="warning"></div>
+      <div class="overview">
+        <section>
+          <h2>Mức độ nghiêm trọng</h2>
+          <div id="donut"></div>
+          <small id="occurrences"></small>
+        </section>
+        <section>
+          <h2>Phát hiện theo nguồn</h2>
+          <div id="bars"></div>
+          <small>Một vấn đề có thể xuất hiện ở nhiều nguồn.</small>
+        </section>
+        <section>
+          <h2>Xu hướng Trivy</h2>
+          <div id="trend"></div>
+          <small id="comparison"></small>
+        </section>
+      </div>
+      <section>
+        <div class="heading">
+          <h2>Thứ tự xử lý <span class="tag">AI</span></h2>
+          <small id="aiNote"></small>
+        </div>
+        <div id="advice"></div>
+      </section>
+      <section id="table">
+        <div class="heading">
+          <h2>Danh sách vấn đề <span class="tag" id="total"></span></h2>
+          <small>P0–P3 theo chính sách · Chọn mức độ trên biểu đồ để lọc</small>
+        </div>
+        <div class="filters">
+          <input
+            id="query"
+            type="search"
+            placeholder="Tìm mã lỗi, package, service…"
+            aria-label="Tìm vấn đề"
+          /><select id="level" aria-label="Mức độ"></select
+          ><select id="source" aria-label="Nguồn"></select
+          ><select id="state" aria-label="Thay đổi"></select
+          ><button id="reset">Đặt lại</button>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Mức độ</th>
+                <th>Mã lỗi</th>
+                <th>Package / Cấu hình</th>
+                <th>Hiện tại</th>
+                <th>Bản vá</th>
+                <th>Nguồn</th>
+                <th>Trạng thái</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <div class="pages">
+          <small id="shown" aria-live="polite"></small><button id="prev">Trước</button
+          ><button id="next">Sau</button>
+        </div>
+      </section>
+      <section id="comparisonTable" hidden></section>
+      <section id="sonar"></section>
+      <section>
+        <h2>Trạng thái các bước CI</h2>
+        <div id="checks"></div>
+      </section>
+      <footer>devops-ci / Security Report · Dữ liệu được lưu trong tệp HTML này.</footer>
+    </main>
+    <script id="report" type="application/json">
+      <!--DATA-->
+    </script>
+    <script>
+      /*SCRIPT*/
+    </script>
+  </body>
+</html>

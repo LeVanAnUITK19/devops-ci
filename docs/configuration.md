@@ -32,11 +32,31 @@ Node dùng `package-lock.json` và `npm ci`. Python cần `requirements.txt` có
 
 Đặt `SONAR_TOKEN` trong Actions secrets của ứng dụng và truyền qua caller. Cấu hình project trên sonarcloud.io dùng CI analysis. Đặt quy tắc loại thư mục build, test hoặc vendor trong `sonar-project.properties` của service. Scanner đợi tối đa 300 giây. Token phải đọc được CE task và Quality Gate. Thiếu token, thiếu task hoặc API thất bại sẽ chặn release. Với fork PR không có secrets, Sonar đã bật cũng sẽ chặn. Đánh giá thay đổi ở nhánh tin cậy trước khi đưa vào nhánh chính.
 
+### Security Report
+
+Job Security Report chạy sau gate, kể cả khi phát hiện lỗi. Nếu cấu hình không hợp lệ hoặc job gate không tạo được `gate.json`, kiểm tra log trước. Artifact `security-report` được giữ 14 ngày.
+
+| Tệp | Nội dung |
+|---|---|
+| `security-report.html` | Dashboard offline, bộ lọc, phân trang, in hoặc lưu PDF |
+| `security-report.md` | Bảng thống kê, gate và gợi ý để review |
+| `security-report.json` | Dữ liệu đã chuẩn hóa, số lượng, trạng thái và xu hướng |
+| `ai-analysis.json` | Danh sách gợi ý kèm ưu tiên hoặc lý do không có phản hồi |
+
+**Cách đếm**. Một cảnh báo package có cùng mã, hệ sinh thái, package và phiên bản hiện tại được gộp trên nhiều nguồn. Cấu hình được gộp theo mã và tệp. Giữ mức nghiêm trọng nhất. Hệ thống vẫn hiển thị số lượt phát hiện ban đầu và nguồn liên quan. Tổng từng nguồn có thể lớn hơn tổng đã gộp. Không cộng Gitleaks, lỗi test hay SonarCloud vào số lượng Trivy.
+
+SonarCloud bổ sung bugs, lỗ hổng, code smells, hotspots, coverage, trùng lặp và các rating gần nhất từ nhánh hoặc PR. API có thể không trả đủ chỉ số. Dấu gạch ngang thể hiện thiếu dữ liệu. Quyết định Sonar vẫn dựa vào analysis ID của lần chạy hiện tại.
+
+**Lịch sử**. Cấp `actions: read` trong workflow ứng dụng. CI tìm tối đa 5 lần chạy trước có SHA khác trong 30 lần hoàn tất gần nhất của cùng workflow, nhánh và loại sự kiện. Với PR, chỉ so sánh cùng số PR trong cùng repo. Artifact `security-baseline` lưu dấu vân tay và số liệu tối đa 30 ngày. Nếu không đủ quyền, PR từ fork, khác cấu hình service, mất artifact hoặc quét thiếu, báo cáo không kết luận thay đổi. Một vấn đề không còn được phát hiện chưa chắc đã được sửa, chẳng hạn phiên bản hoặc phạm vi quét có thể thay đổi.
+
 ### AI và thông báo
+
+Khai báo dưới đây ở cấp gốc của file cấu hình ứng dụng. AI đề xuất tối đa 6 việc, kèm giả thuyết, cách sửa và bước xác minh. P0 xử lý ngay, P1 ưu tiên trước phát hành, P2 xử lý sớm, P3 bảo trì. Bảng lỗi dùng mức ưu tiên theo severity. Phần gợi ý cho phép AI nâng mức khẩn cấp. Gợi ý sai mã hoặc sai định dạng sẽ bị loại.
 
 ```yaml
 ai:
   enabled: true
+  warnings: true
   provider: gemini
   model: "THAY-BANG-MODEL-ID"
 prComment: true
@@ -44,8 +64,8 @@ telegram: false
 ```
 
 - Truyền `AI_API_KEY` đúng provider. Dùng model hỗ trợ JSON với Gemini generateContent hoặc OpenAI Chat Completions. Chọn `provider: openai` nếu dùng OpenAI. Hạn mức và chi phí phụ thuộc tài khoản.
-- Chỉ gửi dữ liệu của tối đa 12 check lỗi, tối đa 5 finding mỗi check. Loại dòng trùng trước khi gửi. Dữ liệu có thể gồm tên service, mã lỗi, metric, phiên bản và tên dependency. Không gửi diff, nội dung tệp, log gốc hay giá trị secret. Với lỗi build/test, hệ thống phân loại từ log. Với Sonar, hệ thống dùng các điều kiện Quality Gate lỗi. AI không có quyền thực thi lệnh, sửa code hay merge.
-- AI không chạy nếu gate đạt, thiếu key hoặc PR từ fork. Quá 30 giây, vượt giới hạn đầu vào, hết quota hoặc phản hồi sai định dạng sẽ có ghi chú thay vì làm hỏng gate. Đọc lại gợi ý trước khi áp dụng.
+- Chỉ gửi dữ liệu của tối đa 12 check lỗi hoặc có cảnh báo, tối đa 5 finding mỗi check. Loại dòng trùng trước khi gửi. Dữ liệu có thể gồm tên service, mã lỗi, metric, phiên bản và tên dependency. Không gửi diff, nội dung tệp, log gốc hay giá trị secret. Với lỗi build/test, hệ thống phân loại từ log. Với Sonar, hệ thống dùng các điều kiện Quality Gate lỗi và chỉ số tổng hợp. AI không có quyền thực thi lệnh, sửa code hay merge.
+- Khi bật AI, mặc định phân tích cả cảnh báo dù gate đạt. Đặt `warnings: false` nếu chỉ muốn phân tích các check thất bại. AI không chạy khi thiếu key, không có vấn đề phù hợp hoặc PR từ fork. Quá 30 giây, vượt giới hạn đầu vào, hết quota hoặc phản hồi sai định dạng sẽ có ghi chú thay vì làm hỏng gate. Đọc lại gợi ý trước khi áp dụng.
 - `prComment` cập nhật comment của GitHub Actions trên PR nội bộ, cần `pull-requests: write`. Nếu không bật comment, đọc trong job summary. `telegram` chỉ báo push bị chặn, gửi tên repo và liên kết CI, cần `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID`.
 - Kiểm thử offline bằng `npm run demo` dùng dữ liệu giả và không gọi API trả phí.
 

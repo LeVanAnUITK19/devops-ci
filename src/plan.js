@@ -93,13 +93,13 @@ export function makePlan(source, root) {
     }
     return service
   })
-  const ai = object(c.ai ?? {}, 'enabled provider model')
+  const ai = object(c.ai ?? {}, 'enabled provider model warnings')
   const provider = match(ai.provider ?? 'gemini', /^(gemini|openai)$/, 'AI provider')
   const enabled = flag(ai.enabled)
   const model = enabled ? match(ai.model, /^[\w.-]{1,80}$/, 'model') : ''
   return {
     services,
-    ai: { enabled, provider, model },
+    ai: { enabled, provider, model, warnings: flag(ai.warnings, true) },
     prComment: flag(c.prComment),
     telegram: flag(c.telegram),
   }

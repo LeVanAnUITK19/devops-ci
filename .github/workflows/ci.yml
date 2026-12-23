@@ -326,6 +326,8 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           OUTCOME: ${{ steps.scan.outcome }}
+          SONAR_PROJECT: ${{ matrix.service.sonar.projectKey }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: node ci/src/checks.js sonar "$SERVICE" "$RUNNER_TEMP/report-task.txt" "$OUTCOME"
       - name: Upload check
         if: ${{ !cancelled() }}
@@ -377,12 +379,9 @@ jobs:
           retention-days: 7
 
   advice:
+    name: Security Report
     needs: [plan, gate]
-    if: >-
-      ${{ !cancelled() && needs.plan.result == 'success' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (fromJSON(needs.plan.outputs.plan).ai.enabled || fromJSON(needs.plan.outputs.plan).prComment ||
-      fromJSON(needs.plan.outputs.plan).telegram) }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     continue-on-error: true
     timeout-minutes: 4
@@ -403,8 +402,25 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-report
-      - name: Explain failures and notify
+      - name: Find previous scan for this branch or PR
+        id: history
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node ci/src/history.js
+      - name: Load previous fingerprints
+        if: steps.history.outputs.previous != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: security-baseline
+          path: prior
+          run-id: ${{ steps.history.outputs.previous }}
+          github-token: ${{ github.token }}
+      - name: Generate security dashboard and recommendations
+        env:
+          IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           PLAN: ${{ needs.plan.outputs.plan }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
@@ -412,6 +428,24 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: node ci/src/notify.js
+      - name: Upload HTML, Markdown, JSON and AI suggestions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-report
+          path: |
+            security/security-report.*
+            security/ai-analysis.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+      - name: Save complete baseline for future comparisons
+        if: hashFiles('security/baseline.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-baseline
+          path: security/baseline.json
+          retention-days: 30
+          overwrite: true
 
   publish:
     needs: [plan, gate]

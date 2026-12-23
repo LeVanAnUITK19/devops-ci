@@ -1,0 +1,6 @@
+# Test the public workflow on devops-ci without registry access or external AI calls.
+services:
+  - name: sample
+    directory: examples/nodejs
+    language: nodejs
+    version: "22"

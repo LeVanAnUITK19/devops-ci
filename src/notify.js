@@ -1,18 +1,52 @@
 import { readFileSync, appendFileSync } from 'node:fs'
-import { analyze } from './ai.js'
+import { assessment, adviceMarkdown } from './ai.js'
+import { security, summary } from './security.js'
+import { exportReport } from './render.js'
 import { markdown } from './gate.js'
 
 const env = process.env
 const plan = JSON.parse(env.PLAN)
 const report = JSON.parse(readFileSync('gate.json'))
-const ai = await analyze(report, plan.ai, env.AI_API_KEY)
-if (ai) appendFileSync(env.GITHUB_STEP_SUMMARY, ai + '\n')
+let previous
+try {
+  previous = JSON.parse(readFileSync('prior/baseline.json', 'utf8'))
+} catch {
+  /* first run */
+}
+const fork = env.IS_FORK === 'true'
+const assessmentResult = await assessment(
+  report,
+  fork ? { enabled: false } : plan.ai,
+  env.AI_API_KEY,
+)
+const analysis = security(
+  report,
+  {
+    repository: env.GITHUB_REPOSITORY,
+    sha: env.GITHUB_SHA || 'local',
+    ref: env.GITHUB_REF,
+    event: env.GITHUB_EVENT_NAME,
+    workflow: env.GITHUB_WORKFLOW,
+    date: new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
+    services: plan.services.map((s) => [s.name, s.dir, s.dockerfile]).sort(),
+  },
+  previous,
+)
+exportReport(analysis, report, assessmentResult, 'security')
+const ai = adviceMarkdown(assessmentResult)
+const overview = summary(analysis)
+appendFileSync(env.GITHUB_STEP_SUMMARY, overview + '\n\n' + ai + '\n')
+if (fork) process.exit(0)
 const link =
   env.GITHUB_SERVER_URL + '/' + env.GITHUB_REPOSITORY + '/actions/runs/' + env.GITHUB_RUN_ID
 const marker = '<!-- devops-ci:summary -->'
-const body = [marker, markdown(report).slice(0, 40000), ai, '[Workflow run](' + link + ')'].join(
-  '\n\n',
-)
+const body = [
+  marker,
+  overview,
+  markdown(report).slice(0, 40000),
+  ai,
+  '[Workflow run](' + link + ')',
+].join('\n\n')
 
 async function send(url, method, data, headers = {}) {
   const res = await fetch(url, {

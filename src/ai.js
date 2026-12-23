@@ -2,14 +2,32 @@ import { readFileSync } from 'node:fs'
 import { escapeMd } from './gate.js'
 const prompt = readFileSync(new URL('../prompts/analysis.md', import.meta.url), 'utf8')
 
-export function minimize(rows) {
+function priority(r) {
+  if (r.counts?.CRITICAL || (r.id === 'secrets-repo' && r.count > 0)) return 'P0'
+  if (!r.pass || r.counts?.HIGH || r.counts?.UNKNOWN) return 'P1'
+  if (r.counts?.MEDIUM || r.metrics?.vulnerabilities > 0) return 'P2'
+  return 'P3'
+}
+
+export function minimize(rows, warnings = true) {
   // Never send raw logs, diffs, filenames, incident text or secret scan results.
   return rows
-    .filter((r) => !r.pass)
+    .filter(
+      (r) =>
+        !r.pass ||
+        (warnings &&
+          (r.findings?.length ||
+            r.metrics?.vulnerabilities > 0 ||
+            r.metrics?.bugs > 0 ||
+            r.metrics?.security_hotspots > 0)),
+    )
+    .sort((a, b) => priority(a).localeCompare(priority(b)))
     .slice(0, 12)
     .map((r) => {
       const data = {
         check: r.id,
+        priority: priority(r),
+        metrics: r.metrics,
         reason: r.reason,
         status: r.status,
         count: r.count,
@@ -32,11 +50,14 @@ export function minimize(rows) {
     })
 }
 
-export async function analyze(report, config, key, request = fetch) {
-  if (!config.enabled || report.pass) return ''
-  if (!key) return 'AI bỏ qua vì thiếu AI_API_KEY.'
+export async function assessment(report, config, key, request = fetch) {
+  const skip = (message) => ({ message, suggestions: [] })
+  if (!config.enabled) return skip('AI đang tắt.')
+  if (!report.rows?.length) return skip('Không có lỗi cần phân tích.')
   try {
-    const data = minimize(report.rows)
+    const data = minimize(report.rows, config.warnings !== false)
+    if (!data.length) return skip('Không có lỗi hoặc cảnh báo cần phân tích.')
+    if (!key) return skip('AI bỏ qua vì thiếu AI_API_KEY.')
     const input = JSON.stringify(data)
     if (input.length > 24000) throw new Error('Over budget')
     const { provider, model } = config
@@ -73,25 +94,62 @@ export async function analyze(report, config, key, request = fetch) {
     const answer = gemini ? raw.candidates[0].content.parts[0].text : raw.choices[0].message.content
     const { suggestions } = JSON.parse(answer)
     if (!Array.isArray(suggestions) || !suggestions.length) throw new Error('Invalid response')
-    const lines = suggestions.slice(0, 6).map((s) => {
+    const items = suggestions.slice(0, 6).map((s) => {
+      const row = data.find((x) => x.check === s.check)
+      const rank = s.priority ?? row?.priority
       if (
-        !data.some((x) => x.check === s.check) ||
+        !row ||
+        !['P0', 'P1', 'P2', 'P3'].includes(rank) ||
+        (s.issue && !row.issues?.some((f) => f.id === s.issue)) ||
         ![s.cause, s.fix, s.verify].every((x) => typeof x === 'string' && x.trim())
       )
         throw new Error('Invalid suggestion')
-      return (
-        '### ' +
-        escapeMd(s.check) +
-        '\n- Giả thuyết — ' +
-        escapeMd(s.cause) +
-        '\n- Cách sửa — ' +
-        escapeMd(s.fix) +
-        '\n- Kiểm tra — ' +
-        escapeMd(s.verify)
-      )
+      const lowerBound = s.issue
+        ? ({ CRITICAL: 'P0', HIGH: 'P1', UNKNOWN: 'P1' }[
+            row.issues.find((x) => x.id === s.issue)?.severity
+          ] ?? 'P3')
+        : row.priority
+      return {
+        check: s.check,
+        issue: s.issue || '',
+        priority: rank < lowerBound ? rank : lowerBound,
+        cause: escapeMd(s.cause),
+        fix: escapeMd(s.fix),
+        verify: escapeMd(s.verify),
+      }
     })
-    return '## AI đề xuất · cần kiểm chứng\n\n' + lines.join('\n\n')
+    return {
+      message: 'Đề xuất của AI cần được kiểm chứng.',
+      suggestions: items.sort((a, b) => a.priority.localeCompare(b.priority)),
+    }
   } catch {
-    return 'AI chưa trả về gợi ý hợp lệ. Kiểm tra model, quota và kết nối.'
+    return skip('AI chưa trả về gợi ý hợp lệ. Kiểm tra model, quota và kết nối.')
   }
+}
+
+export function adviceMarkdown(ai) {
+  if (!ai.suggestions.length) return ai.message
+  return [
+    '## AI đề xuất · cần kiểm chứng',
+    ...ai.suggestions.map(
+      (s) =>
+        '### ' +
+        s.priority +
+        ' · ' +
+        escapeMd(s.check) +
+        ' ' +
+        escapeMd(s.issue) +
+        '\n- Giả thuyết — ' +
+        s.cause +
+        '\n- Cách sửa — ' +
+        s.fix +
+        '\n- Kiểm tra — ' +
+        s.verify,
+    ),
+  ].join('\n\n')
+}
+
+export async function analyze(report, config, key, request = fetch) {
+  if (!config.enabled || (report.pass && !report.rows)) return ''
+  return adviceMarkdown(await assessment(report, config, key, request))
 }

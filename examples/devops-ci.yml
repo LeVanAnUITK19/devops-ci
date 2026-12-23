@@ -13,6 +13,7 @@ services:
     #   projectKey: my-project
 ai:
   enabled: false
+  warnings: true # Include warnings when AI is enabled
   provider: gemini
   # model: replace-with-model-id
 prComment: false
